@@ -21,6 +21,18 @@ func (s *fakeSession) Stop(context.Context) error {
 	return s.stopErr
 }
 
+type fakeStopClient struct {
+	stopCalls   int
+	lastAgentID string
+	stopErr     error
+}
+
+func (c *fakeStopClient) Stop(_ context.Context, agentID string) error {
+	c.stopCalls++
+	c.lastAgentID = agentID
+	return c.stopErr
+}
+
 func TestParseOptionalInt(t *testing.T) {
 	value, err := parseOptionalInt("1234")
 	if err != nil {
@@ -53,7 +65,7 @@ func TestReadPriorMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 || messages[0]["role"] != "user" || messages[1]["content"] != "Nice to meet you." {
+	if len(messages) != 2 || messages[0].Role != "user" || messages[1].Content != "Nice to meet you." {
 		t.Fatalf("unexpected messages: %#v", messages)
 	}
 
@@ -152,7 +164,9 @@ func TestAgentServiceStartValidation(t *testing.T) {
 
 func TestAgentServiceStopUsesSessionFirst(t *testing.T) {
 	session := &fakeSession{}
+	client := &fakeStopClient{}
 	service := &agentService{
+		stopClient: client,
 		sessions: map[string]sessionStopper{
 			"agent-1": session,
 		},
@@ -164,38 +178,60 @@ func TestAgentServiceStopUsesSessionFirst(t *testing.T) {
 	if session.stopCalls != 1 {
 		t.Fatalf("expected session stop to be called once, got %d", session.stopCalls)
 	}
+	if client.stopCalls != 0 {
+		t.Fatalf("expected no fallback stop, got %d", client.stopCalls)
+	}
 }
 
-func TestAgentServiceStopReturnsSessionError(t *testing.T) {
+func TestAgentServiceStopFallsBackToClient(t *testing.T) {
 	session := &fakeSession{stopErr: errors.New("session stale")}
+	client := &fakeStopClient{}
 	service := &agentService{
+		stopClient: client,
 		sessions: map[string]sessionStopper{
 			"agent-2": session,
 		},
 	}
 
-	if err := service.stop("agent-2"); err == nil || !strings.Contains(err.Error(), "session stale") {
-		t.Fatalf("expected retained session error, got %v", err)
+	if err := service.stop("agent-2"); err != nil {
+		t.Fatalf("stop returned error: %v", err)
 	}
-	if session.stopCalls != 1 {
-		t.Fatalf("expected session stop to be called once, got %d", session.stopCalls)
+	if session.stopCalls != 1 || client.stopCalls != 1 || client.lastAgentID != "agent-2" {
+		t.Fatalf("expected session stop then fallback stop by ID, got session=%d client=%d id=%q", session.stopCalls, client.stopCalls, client.lastAgentID)
+	}
+}
+
+func TestAgentServiceStopReportsFailure(t *testing.T) {
+	client := &fakeStopClient{stopErr: errors.New("upstream unavailable")}
+	service := &agentService{
+		stopClient: client,
+		sessions:   map[string]sessionStopper{"agent-4": &fakeSession{stopErr: errors.New("session stale")}},
+	}
+
+	if err := service.stop("agent-4"); err == nil || !strings.Contains(err.Error(), "upstream unavailable") {
+		t.Fatalf("expected the stop failure to be returned, got %v", err)
 	}
 }
 
 func TestAgentServiceStopRequiresAgentID(t *testing.T) {
-	service := &agentService{sessions: map[string]sessionStopper{}}
+	service := &agentService{stopClient: &fakeStopClient{}, sessions: map[string]sessionStopper{}}
 	if err := service.stop(""); err == nil || err.Error() != "agent_id is required and cannot be empty" {
 		t.Fatalf("expected agent id validation error, got %v", err)
 	}
 }
 
-func TestAgentServiceStopSupportsIdempotentUnknownID(t *testing.T) {
+func TestAgentServiceStopUnknownIDStopsByID(t *testing.T) {
+	client := &fakeStopClient{}
 	service := &agentService{
-		sessions: map[string]sessionStopper{},
+		stopClient: client,
+		sessions:   map[string]sessionStopper{},
 	}
 
 	if err := service.stop("agent-3"); err != nil {
 		t.Fatalf("stop returned error: %v", err)
+	}
+	if client.stopCalls != 1 || client.lastAgentID != "agent-3" {
+		t.Fatalf("expected stop by session ID, got %d calls for %q", client.stopCalls, client.lastAgentID)
 	}
 }
 
@@ -220,7 +256,7 @@ func TestStartAgentRouteValidation(t *testing.T) {
 }
 
 func TestStopAgentRouteValidation(t *testing.T) {
-	service := &agentService{sessions: map[string]sessionStopper{}}
+	service := &agentService{stopClient: &fakeStopClient{}, sessions: map[string]sessionStopper{}}
 	router := newRouter(service)
 	request := httptest.NewRequest(http.MethodPost, "/stopAgent", strings.NewReader(`{}`))
 	request.Header.Set("Content-Type", "application/json")

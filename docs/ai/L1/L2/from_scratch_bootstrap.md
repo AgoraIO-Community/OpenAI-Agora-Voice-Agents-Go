@@ -26,11 +26,11 @@ Why: provider schemas, SDK builder fields, token behavior, and RTM event details
 Implement these pieces in order:
 
 1. Create a pnpm workspace with `client` as a workspace member and root Make targets that orchestrate backend, frontend, setup, doctor, verify, and clean tasks.
-2. Create `server/` as a Go 1.23+ module with Gin, gin-contrib CORS, godotenv, and `github.com/AgoraIO/agora-agents-go/v2`.
+2. Create `server/` as a Go 1.23+ module with Gin, gin-contrib CORS, godotenv, and `github.com/AgoraIO/agora-agents-go/v3`.
 3. Add `server/.env.example` with `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, and optional `PORT`.
 4. Implement `server/agent.go` with `agentService` that reads env once, constructs `agentkit.NewAgoraClient`, generates one-hour RTC+RTM ConvoAI tokens, adds `vendors.NewOpenAIGPTLive` with `WithMllm`, starts sessions, stores sessions by `agent_id`, and stops only through the retained session.
 5. Implement `server/main.go` with `GET /get_config`, `POST /startAgent`, and `POST /stopAgent`; load `.env` from the `server/` working directory.
-6. In `GET /get_config`, replace missing, zero, or negative UIDs with a generated non-zero UID, generate a one-hour token with `agentkit.GenerateConvoAIToken`, and return `{ app_id, token, uid, channel_name, agent_uid }`.
+6. In `GET /get_config`, replace missing, zero, or negative UIDs with a generated non-zero UID, generate a one-hour token with `agentkit.GenerateClientToken`, and return `{ app_id, token, uid, channel_name, agent_uid }`.
 7. Create a Next.js App Router web app under `client/` with React, TypeScript, Tailwind, `agora-rtc-react`, `agora-rtm`, `agora-agent-client-toolkit`, and `agora-agent-uikit`.
 8. Implement `client/next.config.ts` rewrites for `/api/get_config`, `/api/startAgent`, and `/api/stopAgent` to `${AGENT_BACKEND_URL}/...`; return no rewrites when the env var is missing.
 9. Implement `client/src/services/api.ts` as the only browser API facade for `getConfig`, `startAgent`, and `stopAgent`.

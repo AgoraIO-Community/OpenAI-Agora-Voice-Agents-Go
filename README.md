@@ -2,11 +2,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Go](https://img.shields.io/badge/go-%3E%3D1.23-00ADD8)](https://go.dev/)
-[![Agora Agents](https://img.shields.io/badge/agora--agents--go-v2.8.1-099DFD)](https://github.com/AgoraIO/agora-agents-go/releases/tag/v2.8.1)
+[![Agora Agents](https://img.shields.io/badge/agora--agents--go-v3.0.0-099DFD)](https://github.com/AgoraIO/agora-agents-go/releases/tag/v3.0.0)
 
-Build a browser-based voice agent with OpenAI GPT Live and the Agora Conversational AI Engine. A Gin backend starts and stops the agent, while a Next.js client handles microphone audio, playback, live transcripts, state, and latency metrics.
+Build a browser-based voice agent with OpenAI GPT Live and the Agora Conversational AI Engine. A Gin backend starts and stops the agent, while a Next.js client handles microphone audio, playback, live transcripts, and agent state.
 
-The sample uses the published `github.com/AgoraIO/agora-agents-go/v2` v2.8.1 module and configures GPT Live as one end-to-end multimodal stage.
+The sample uses the published `github.com/AgoraIO/agora-agents-go/v3` v3.0.0 module and configures GPT Live as one end-to-end multimodal stage.
+
+> **Agents SDK 3.0.0.** This recipe runs agents on the Agora Conversational AI v3 API at `https://agents.api.agora.io`. The region is optional and defaults to global. RTM is the only data channel on v3 sessions; agent metrics and error events are not delivered. GPT Live owns turn detection, so the agent sets no `turn_detection` block. The v2 version of this recipe lives on the [`v2` branch](../../tree/v2).
 
 ## Prerequisites
 
@@ -74,7 +76,7 @@ Example conversation history:
 AGENT_PRIOR_MESSAGES='[{"role":"user","content":"I am planning a trip to Kyoto."},{"role":"assistant","content":"How many days will you be staying?"}]'
 ```
 
-The backend sends instructions through `mllm.params.prompt` and sends conversation history through `mllm.messages`. It validates history during startup.
+The backend sends instructions as `agent.instructions`, the greeting as `agent.greeting`, and conversation history as `agent.messages`. It validates history during startup.
 
 See the [GPT Live recipe card](./docs/ai/RECIPE.md) for the SDK configuration and the fields used by this sample.
 
@@ -82,9 +84,9 @@ See the [GPT Live recipe card](./docs/ai/RECIPE.md) for the SDK configuration an
 
 1. The browser requests a channel, user ID, agent ID, and RTC+RTM token from Gin.
 2. The browser joins the Agora channel and publishes microphone audio.
-3. Gin creates an `OpenAIGPTLive` agent session for the same channel.
-4. Agora carries audio between the browser and GPT Live. RTM carries transcripts, state changes, metrics, and errors.
-5. The browser ends the call and Gin stops the retained agent session.
+3. Gin starts an ephemeral v3 agent session with an `OpenAIGPTLive` pipeline for the same channel.
+4. Agora carries audio between the browser and GPT Live. RTM carries transcripts and state changes.
+5. The browser ends the call and Gin stops the agent session. If this process no longer holds the session handle, it stops the session by ID.
 
 The backend keeps active sessions in process memory. Use shared storage or request affinity before running more than one backend instance.
 

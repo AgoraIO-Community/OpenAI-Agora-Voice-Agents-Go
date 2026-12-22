@@ -22,7 +22,7 @@ Edit `server/agent.go`:
 - **Greeting, instructions, and context:** change `defaultGreeting` / `defaultInstructions`, or set `AGENT_GREETING` / `AGENT_INSTRUCTIONS` / `AGENT_PRIOR_MESSAGES`. Prior messages are separate from persistent instructions.
 - **MLLM:** change `vendors.NewOpenAIGPTLive(...)` while preserving the standard client and MLLM-only shape.
 - **Agent parameters:** edit `agentkit.WithParameters(...)` / `WithAdvancedFeatures(...)` for server-side RTM data channel, error messages, and tool flags.
-- **Session:** edit `agentkit.CreateSessionOptions{...}` fields like `IdleTimeout`, `ExpiresIn`, and `EnableStringUID`.
+- **Session:** edit `agentkit.CreateSessionOptions{...}` fields like `IdleTimeout`, `MaxDuration`, and `AudioScenario`.
 
 After editing, run `make fmt` and `make verify-backend`.
 
@@ -59,7 +59,7 @@ make dev
 
 ## Token Renewal
 
-The browser receives `token-privilege-will-expire` from RTC and calls `getConfig()` twice — once with the RTC `client.uid`, once with the stored `agoraData.uid`. The Go backend re-issues RTM-capable RTC tokens via `agentkit.GenerateConvoAIToken`. If a request passes `uid=0`, the backend generates a non-zero UID because Agora RTC treats `0` as auto-assign but RTM token subjects cannot use `0`.
+The browser receives `token-privilege-will-expire` from RTC and calls `getConfig()` twice — once with the RTC `client.uid`, once with the stored `agoraData.uid`. The Go backend re-issues RTM-capable RTC tokens via `agentkit.GenerateClientToken`. If a request passes `uid=0`, the backend generates a non-zero UID because Agora RTC treats `0` as auto-assign but RTM token subjects cannot use `0`.
 
 ## Update Module Guides After Behavior Changes
 

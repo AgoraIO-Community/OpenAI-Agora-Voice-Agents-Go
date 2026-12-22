@@ -63,18 +63,18 @@ If `AGENT_BACKEND_URL` is unset/empty, **no rewrites register** — the client c
 
 `server/agent.go`:
 
-- `agentService` holds the standard client returned by `agentkit.NewAgoraClient`, built with `option.AreaUS` plus app ID / app certificate credentials. The client detects OpenAI GPT Live as preview and routes start accordingly.
-- `generateConfig(channel, uid)` treats missing, zero, and negative UIDs as "generate a usable UID", then calls `agentkit.GenerateConvoAIToken` with `ExpiresInHours(1)`.
-- `start(...)` constructs `agentkit.NewAgent(...)`, adds `vendors.NewOpenAIGPTLive` with `WithMllm`, sets server-side RTM/error parameters, then calls `agent.CreateSession(...)` + `session.Start(ctx)`.
-- `stop(agentId)` removes the retained process-local session and calls `session.Stop`; unknown IDs are idempotent success and do not trigger a standalone stop request.
+- `agentService` holds the v3 client returned by `agentkit.NewAgoraClient`, built with app ID / app certificate credentials and no area, so it uses `https://agents.api.agora.io`.
+- `generateConfig(channel, uid)` treats missing, zero, and negative UIDs as "generate a usable UID", then calls `agentkit.GenerateClientToken` with `ExpiresInHours(1)`. The token is RTC + RTM only (no ConvoAI service), so the browser cannot call the Conversational AI REST API with it.
+- `start(...)` constructs `agentkit.NewAgent(...)` with instructions, greeting and prior messages, adds `vendors.NewOpenAIGPTLive` with `WithMllm`, then calls `agent.CreateSession(...)` (v3 ephemeral session) + `session.Start(ctx)`, which returns the session ID returned as `agent_id`.
+- `stop(agentId)` stops the retained process-local session, or falls back to `client.Sessions.Stop(ctx, id)`; 404 and 409 `TaskNotRunning` / `TaskConflict` count as already stopped.
 
-## Preview Agent Defaults (server/agent.go)
+## Agent Defaults (server/agent.go)
 
 | Stage | Vendor | Config highlights |
 | ----- | ------ | ----------------- |
-| MLLM | `NewOpenAIGPTLive` | `vendor: "openai_gpt_live"`, `/v1/live/sessions`, `greeting_message` |
+| MLLM | `NewOpenAIGPTLive` | `vendor: "openai_gpt_live"`, `model: "gpt-live-1"`, `voice: "cedar"`, `/v1/live/sessions`, BYOK credential |
 
-Agent parameters: `DataChannel: "rtm"`, `EnableErrorMessage: true`, `EnableMetrics: true`. Advanced features: `EnableRtm: true`, `EnableTools: false`. Session options: `IdleTimeout: 30`, `ExpiresIn: ExpiresInHours(1)`, `EnableStringUID: false`.
+Session options: `IdleTimeout: 30`, `MaxDuration: 3600`, `AudioScenario: "chorus"`. There are no RTM, data-channel, metrics, or error-message switches: v3 rejects them. RTM is the only data channel and is always on; agent metrics and error events are not delivered. GPT Live owns turn detection.
 
 ## Why This Shape
 

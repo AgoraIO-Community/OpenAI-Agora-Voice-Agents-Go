@@ -34,7 +34,7 @@ PORT=8000
 | ------------------------ | ----------- | -------- | --------------------------------------------------------------------- |
 | `AGORA_APP_ID`           | Go (server) | Yes      | Loaded in `newAgentService`.                                          |
 | `AGORA_APP_CERTIFICATE`  | Go (server) | Yes      | Loaded in `newAgentService`; never exposed to the browser.            |
-| `OPENAI_API_KEY`         | Go (server) | Yes      | Credential for the OpenAI GPT Live preview provider.                  |
+| `OPENAI_API_KEY`         | Go (server) | Yes      | Credential for the OpenAI GPT Live (BYOK) provider.                   |
 | `AGENT_INSTRUCTIONS`     | Go (server) | No       | Persistent GPT Live behavior guidance; has a built-in default.        |
 | `AGENT_PRIOR_MESSAGES`   | Go (server) | No       | JSON array of prior user/assistant text turns; defaults to `[]`.      |
 | `PORT`                   | Go (server) | No       | Default `8000` (`main.go`).                                            |
