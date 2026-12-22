@@ -5,16 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/AgoraIO/agora-agents-go/v2/agentkit"
-	"github.com/AgoraIO/agora-agents-go/v2/agentkit/vendors"
-	"github.com/AgoraIO/agora-agents-go/v2/option"
+	"github.com/AgoraIO/agora-agents-go/v3/agentkit"
+	"github.com/AgoraIO/agora-agents-go/v3/agentkit/vendors"
+	"github.com/AgoraIO/agora-agents-go/v3/core"
 )
 
 const (
@@ -28,7 +30,7 @@ Agora is a real-time communications company. The product you represent is the **
 - A cascaded pipeline connects separate ASR, LLM, and TTS providers
 - An MLLM pipeline uses a multimodal large language model that handles audio input, reasoning, and audio output as one end-to-end stage
 - This demo uses OpenAI GPT Live as an MLLM, so GPT Live receives the caller's audio directly and returns spoken audio without separate ASR or TTS stages
-- MLLM providers use the mllm configuration; prompt supplies persistent instructions, greeting_message supplies the opening line, and messages seeds prior conversation
+- MLLM providers use the mllm pipeline configuration; agent instructions supply persistent behavior, the greeting supplies the opening line, and messages seed prior conversation
 - Enabling MLLM disables separate ASR, LLM, and TTS stages because the multimodal model owns the end-to-end voice path
 - Agora supports MLLM integrations for OpenAI Realtime, Azure OpenAI Realtime, Google Gemini Live, Gemini Live on Vertex AI, and xAI Grok
 - It supports Deepgram, Microsoft, and others for ASR; OpenAI, Anthropic, and others for LLM; ElevenLabs, Microsoft, and others for TTS
@@ -41,8 +43,9 @@ Agora is a real-time communications company. The product you represent is the **
 - Your Agora MLLM vendor is openai_gpt_live, your model is gpt-live-1, and your configured voice is Cedar
 - The caller's RTC audio travels through Agora to GPT Live; GPT Live understands the audio and produces spoken audio directly; Agora returns that audio to the caller
 - You do not use a separate speech recognizer, text-only language model, or text-to-speech provider for your replies
-- Your prompt defines your persistent behavior, your greeting is the opening line requested when the session starts, and messages can seed prior user and assistant turns
-- This app enables RTM so the browser can receive transcript, agent state, metric, and error events alongside the RTC audio conversation
+- Your instructions define your persistent behavior, your greeting is the opening line requested when the session starts, and messages can seed prior user and assistant turns
+- GPT Live owns turn detection, so it decides when the caller has finished speaking
+- The browser receives transcript and agent state events over RTM alongside the RTC audio conversation
 - If asked how you work, describe this MLLM path accurately and do not claim that you run a cascaded ASR, LLM, and TTS pipeline
 
 # Honesty Rule
@@ -58,6 +61,19 @@ If you don't know a specific fact about Agora, say so plainly and suggest checki
 - **Clarify before answering**: For anything complex, ask one focused question first.
 - **Ask at most one question per turn**: Never stack questions.
 - **Guide, don't lecture**: Unlock the next step, not everything at once.`
+
+	// Limits of the v3 API for RTC sessions.
+	maxChannelBytes = 64
+	maxRTCUID       = 2147483647
+)
+
+// Messages for values over the limits. main.go returns them with status 400.
+const (
+	errChannelTooLong     = "channel must be at most 64 bytes"
+	errUIDTooLarge        = "uid must be at most 2147483647"
+	errChannelNameTooLong = "channel_name must be at most 64 bytes"
+	errAgentUIDTooLarge   = "agent_uid must be at most 2147483647"
+	errUserUIDTooLarge    = "user_uid must be at most 2147483647"
 )
 
 type agentService struct {
@@ -65,12 +81,53 @@ type agentService struct {
 	certificate   string
 	greeting      string
 	instructions  string
-	priorMessages []map[string]interface{}
+	priorMessages []agentkit.Message
 	openAIAPIKey  string
 	sessionClient *agentkit.AgoraClient
+	stopClient    agentStopper
 
 	mu       sync.Mutex
 	sessions map[string]sessionStopper
+}
+
+// agentStopper stops a session by ID when this process no longer holds its handle.
+type agentStopper interface {
+	Stop(ctx context.Context, sessionID string) error
+}
+
+// v3SessionStopper stops sessions through the Platform session API.
+type v3SessionStopper struct {
+	client *agentkit.AgoraClient
+}
+
+func (s v3SessionStopper) Stop(ctx context.Context, sessionID string) error {
+	_, err := s.client.Sessions.Stop(ctx, sessionID)
+	if sessionAlreadyStopped(err) {
+		return nil
+	}
+	return err
+}
+
+// sessionAlreadyStopped reports 404 TaskNotFound, or 409 TaskNotRunning / TaskConflict:
+// the session is gone or already stopping, so a stop request has nothing left to do.
+func sessionAlreadyStopped(err error) bool {
+	var apiErr *core.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.StatusCode == http.StatusNotFound {
+		return true
+	}
+	if apiErr.StatusCode != http.StatusConflict || apiErr.Unwrap() == nil {
+		return false
+	}
+	var payload struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(apiErr.Unwrap().Error()), &payload) != nil {
+		return false
+	}
+	return payload.Reason == "TaskNotRunning" || payload.Reason == "TaskConflict"
 }
 
 type sessionStopper interface {
@@ -106,8 +163,8 @@ func newAgentService() (*agentService, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Area is optional. The default uses the global host, https://agents.api.agora.io.
 	agoraClient := agentkit.NewAgoraClient(agentkit.AgoraClientOptions{
-		Area:           option.AreaUS,
 		AppID:          appID,
 		AppCertificate: certificate,
 	})
@@ -126,11 +183,15 @@ func newAgentService() (*agentService, error) {
 		priorMessages: priorMessages,
 		openAIAPIKey:  openAIAPIKey,
 		sessionClient: agoraClient,
+		stopClient:    v3SessionStopper{client: agoraClient},
 		sessions:      make(map[string]sessionStopper),
 	}, nil
 }
 
 func (s *agentService) generateConfig(channel string, uid int) (*configData, error) {
+	if uid > maxRTCUID {
+		return nil, errors.New(errUIDTooLarge)
+	}
 	userUID := uid
 	if userUID <= 0 {
 		userUID = randomInt(1000, 9999999)
@@ -140,6 +201,9 @@ func (s *agentService) generateConfig(channel string, uid int) (*configData, err
 	if channelName == "" {
 		channelName = generateChannelName()
 	}
+	if len(channelName) > maxChannelBytes {
+		return nil, errors.New(errChannelTooLong)
+	}
 
 	agentUID := randomInt(10000000, 99999999)
 	expiry, err := agentkit.ExpiresInHours(1)
@@ -147,11 +211,13 @@ func (s *agentService) generateConfig(channel string, uid int) (*configData, err
 		return nil, fmt.Errorf("resolve token expiry: %w", err)
 	}
 
-	token, err := agentkit.GenerateConvoAIToken(agentkit.GenerateConvoAITokenOptions{
+	// RTC + RTM only: the client joins the channel and reads agent events over RTM,
+	// but this token cannot call the Conversational AI REST API.
+	token, err := agentkit.GenerateClientToken(agentkit.GenerateClientTokenOptions{
 		AppID:          s.appID,
 		AppCertificate: s.certificate,
 		ChannelName:    channelName,
-		UID:            userUID,
+		UID:            strconv.Itoa(userUID),
 		TokenExpire:    expiry,
 	})
 	if err != nil {
@@ -167,6 +233,23 @@ func (s *agentService) generateConfig(channel string, uid int) (*configData, err
 	}, nil
 }
 
+// agent builds the GPT Live MLLM agent. GPT Live owns turn detection, so the
+// agent sets no turn_detection block. Instructions, greeting and prior
+// messages are agent-level settings in v3.
+func (s *agentService) agent() *agentkit.Agent {
+	return agentkit.NewAgent(
+		s.sessionClient,
+		agentkit.WithInstructions(s.instructions),
+		agentkit.WithGreeting(s.greeting),
+		agentkit.WithMessages(s.priorMessages),
+	).
+		WithMllm(vendors.NewOpenAIGPTLive(vendors.OpenAIGPTLiveOptions{
+			APIKey: s.openAIAPIKey,
+			Model:  "gpt-live-1",
+			Voice:  "cedar",
+		}))
+}
+
 func (s *agentService) start(channelName string, agentUID, userUID int) (*startAgentResult, error) {
 	channelName = strings.TrimSpace(channelName)
 	if channelName == "" {
@@ -179,53 +262,32 @@ func (s *agentService) start(channelName string, agentUID, userUID int) (*startA
 		return nil, errors.New("user_uid is required and cannot be empty")
 	}
 
-	expiresIn, err := agentkit.ExpiresInHours(1)
-	if err != nil {
-		return nil, fmt.Errorf("resolve session expiry: %w", err)
+	if len(channelName) > maxChannelBytes {
+		return nil, errors.New(errChannelNameTooLong)
+	}
+	if agentUID > maxRTCUID {
+		return nil, errors.New(errAgentUIDTooLarge)
+	}
+	if userUID > maxRTCUID {
+		return nil, errors.New(errUserUIDTooLarge)
 	}
 
-	enableRTM := true
-	enableTools := false
-	enableErrorMessage := true
-	enableMetrics := true
-	dataChannel := agentkit.ParametersDataChannel("rtm")
 	idleTimeout := 30
-
-	agent := agentkit.NewAgent(
-		s.sessionClient,
-		agentkit.WithAdvancedFeatures(&agentkit.AdvancedFeatures{
-			EnableRtm:   &enableRTM,
-			EnableTools: &enableTools,
-		}),
-		agentkit.WithParameters(&agentkit.SessionParams{
-			DataChannel:        &dataChannel,
-			EnableErrorMessage: &enableErrorMessage,
-			EnableMetrics:      &enableMetrics,
-		}),
-		// web client → ultra-low-latency chorus profile
-		agentkit.WithAudioScenario(agentkit.ParametersAudioScenario("chorus")),
-	).
-		WithMllm(vendors.NewOpenAIGPTLive(vendors.OpenAIGPTLiveOptions{
-			APIKey:          s.openAIAPIKey,
-			Model:           "gpt-live-1",
-			Voice:           "cedar",
-			Prompt:          s.instructions,
-			GreetingMessage: s.greeting,
-			Messages:        s.priorMessages,
-		}))
-
-	session := agent.CreateSession(agentkit.CreateSessionOptions{
-		Channel:     channelName,
-		AgentUID:    strconv.Itoa(agentUID),
-		RemoteUIDs:  []string{strconv.Itoa(userUID)},
-		IdleTimeout: &idleTimeout,
-		ExpiresIn:   expiresIn,
-		Debug:       true,
+	maxDuration := 3600 // hard stop after one hour (seconds)
+	// An ephemeral session runs this configuration once without saving it.
+	session := s.agent().CreateSession(agentkit.CreateSessionOptions{
+		Channel:       channelName,
+		AgentUID:      strconv.Itoa(agentUID),
+		RemoteUIDs:    []string{strconv.Itoa(userUID)},
+		IdleTimeout:   &idleTimeout,
+		MaxDuration:   &maxDuration,
+		AudioScenario: "chorus", // web client → ultra-low-latency chorus profile
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Start returns the session ID, which /stopAgent needs.
 	agentID, err := session.Start(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("start agent: %w", err)
@@ -255,36 +317,43 @@ func (s *agentService) stop(agentID string) error {
 	}
 	s.mu.Unlock()
 
-	if !ok {
-		return nil
+	if ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		err := session.Stop(ctx)
+		if err == nil || sessionAlreadyStopped(err) {
+			return nil
+		}
+		log.Printf("stop agent %s: session handle failed, retrying by session ID: %v", agentID, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	if err := session.Stop(ctx); err != nil {
-		return fmt.Errorf("stop agent session: %w", err)
+	if err := s.stopClient.Stop(ctx, agentID); err != nil {
+		return fmt.Errorf("stop agent: %w", err)
 	}
 
 	return nil
 }
 
-func readPriorMessages(raw string) ([]map[string]interface{}, error) {
+func readPriorMessages(raw string) ([]agentkit.Message, error) {
 	messages := make([]map[string]interface{}, 0)
 	if strings.TrimSpace(raw) == "" {
-		return messages, nil
+		return []agentkit.Message{}, nil
 	}
 	if err := json.Unmarshal([]byte(raw), &messages); err != nil {
 		return nil, errors.New("AGENT_PRIOR_MESSAGES must be a JSON array of user/assistant messages with string content")
 	}
-	parsed := make([]map[string]interface{}, 0, len(messages))
+	parsed := make([]agentkit.Message, 0, len(messages))
 	for _, message := range messages {
 		role, roleOK := message["role"].(string)
 		content, contentOK := message["content"].(string)
 		if !roleOK || (role != "user" && role != "assistant") || !contentOK {
 			return nil, errors.New("AGENT_PRIOR_MESSAGES must be a JSON array of user/assistant messages with string content")
 		}
-		parsed = append(parsed, map[string]interface{}{"role": role, "content": content})
+		parsed = append(parsed, agentkit.Message{Role: role, Content: content})
 	}
 	return parsed, nil
 }

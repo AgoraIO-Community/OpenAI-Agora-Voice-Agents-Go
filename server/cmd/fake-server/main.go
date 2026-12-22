@@ -48,6 +48,11 @@ func main() {
 			c.JSON(http.StatusBadRequest, gin.H{"detail": "channel_name, agent_uid, and user_uid are required"})
 			return
 		}
+		// Same limits as the real backend.
+		if len(strings.TrimSpace(request.ChannelName)) > 64 || request.RTCUid > 2147483647 || request.UserUID > 2147483647 {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "channel_name must be at most 64 bytes and UIDs at most 2147483647"})
+			return
+		}
 
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,

@@ -50,7 +50,7 @@ If RTC's `client.uid` is `0` (never reported), the handler skips. Swapping the t
 
 ## One Token String, Concrete UID
 
-The quickstart deliberately uses `GenerateConvoAIToken` for both RTC and RTM to keep setup simple. That only works after the backend has resolved a concrete user UID. Do not pass `0` through to RTM login or RTM renewal.
+The quickstart deliberately uses `GenerateClientToken` for both RTC and RTM to keep setup simple. That only works after the backend has resolved a concrete user UID. Do not pass `0` through to RTM login or RTM renewal.
 
 ## CORS Is Wide Open
 
@@ -80,3 +80,11 @@ RTM delivery, tool enablement, error messages, and data channel settings belong 
 
 - [Managed Agent Config](L2/managed_agent_config.md) — Server-side defaults.
 - [Verification Scripts](L2/verification_scripts.md) — Each verify script in detail.
+
+## v3 Rejects v2-Only Session Fields
+
+The v3 Platform API rejects `advanced_features.enable_rtm`, `parameters.data_channel`, `enable_metrics`, `enable_error_message`, and `expires_in`. RTM is always on, `AudioScenario` is a `CreateSessionOptions` field sent as `transport.audio_scenario`, and the session limit is `MaxDuration` in seconds. Agent metrics and error events are not delivered on v3 sessions.
+
+## GPT Live Owns Turn Detection
+
+Do not add `WithTurnDetectionConfig` or `OpenAIGPTLiveOptions.TurnDetection`. GPT Live performs its own endpointing; the SDK logs a warning and drops any `turn_detection` passed to the GPT Live vendor.
